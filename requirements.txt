@@ -1,0 +1,18 @@
+# natural.clinic Proposal Service — Python dependencies
+
+# PDF generation
+weasyprint==62.3
+pillow==10.4.0
+
+# Excel (catalog management)
+openpyxl==3.1.5
+
+# Web server
+flask==3.0.3
+gunicorn==23.0.0
+
+# HTTP client for Zoho API
+requests==2.32.3
+
+# Optional: for environment variable management
+python-dotenv==1.0.1

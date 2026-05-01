@@ -1,0 +1,174 @@
+/*
+ * Zoho CRM Deluge Custom Function
+ * ================================
+ *
+ * Creates this function in Zoho CRM, then bind it to a custom button
+ * on the Deals (or Quotes) module. When sales rep clicks the button,
+ * Zoho calls our external webhook server, which generates the PDF
+ * and uploads it back as an attachment.
+ *
+ * Setup steps:
+ *
+ * 1. Go to Setup → Developer Hub → Functions → New Function
+ * 2. Function Name: generate_proposal_pdf
+ * 3. Display Name: "Generate Proposal PDF"
+ * 4. Category: Standalone
+ * 5. Argument: dealId (String)
+ * 6. Paste the code below
+ * 7. Save and deploy
+ *
+ * 8. Create a Custom Button:
+ *    Setup → Customization → Modules → Deals → Links and Buttons
+ *    → New Button → "Generate Proposal" → "From Deluge"
+ *    → Select the function above, pass ${Deals.id} as dealId
+ *    → Show button on Detail Page
+ *
+ * 9. Set up environment variables in Zoho:
+ *    Setup → Developer Hub → Connections → set WEBHOOK_URL & WEBHOOK_TOKEN
+ *
+ * Required custom fields on Deals module (create these first):
+ *   - Proposal_Status (Picklist: Pending, Generated, Sent, Accepted)
+ *   - Proposal_Generated_At (Date/Time)
+ *   - Bundle_Discount_Pct (Number, optional, for combined proposals)
+ */
+
+void generate_proposal_pdf(String dealId)
+{
+    // ===== CONFIGURATION =====
+    // Your external Python webhook server URL
+    webhookUrl = "https://proposals.your-domain.com/webhook/generate-proposal";
+
+    // Shared secret — must match WEBHOOK_SECRET environment variable on the server.
+    // For production, store this in Zoho Connections instead of hardcoding.
+    webhookToken = "REPLACE_WITH_YOUR_SECRET_TOKEN";
+    // ==========================
+
+    // Build the request payload
+    payload = Map();
+    payload.put("deal_id", dealId);
+    payload.put("module", "Deals");
+
+    // Optional: pass patient name override if you have a custom field for it
+    // dealRecord = zoho.crm.getRecordById("Deals", dealId);
+    // payload.put("patient_name", dealRecord.get("Contact_Name").get("name"));
+
+    headers = Map();
+    headers.put("Content-Type", "application/json");
+    headers.put("X-Zoho-Webhook-Token", webhookToken);
+
+    try
+    {
+        info "Calling proposal webhook for deal " + dealId;
+
+        response = invokeurl
+        [
+            url: webhookUrl
+            type: POST
+            parameters: payload.toString()
+            headers: headers
+            connection: "natural_clinic_webhook"  // optional: use Zoho Connection for the secret
+        ];
+
+        info "Webhook response: " + response;
+
+        responseStatus = response.get("status");
+
+        if (responseStatus == "success")
+        {
+            // Success message shown to sales rep
+            filename = response.get("filename");
+            propType = response.get("proposal_type");
+
+            // Show success notification in CRM
+            zoho.crm.updateRecord("Deals", dealId, {
+                "Proposal_Status" : "Generated",
+                "Last_Proposal_Filename" : filename
+            });
+
+            return "✓ Proposal generated successfully: " + filename;
+        }
+        else
+        {
+            errorMsg = response.get("error");
+            return "✗ Error generating proposal: " + errorMsg;
+        }
+    }
+    catch (e)
+    {
+        info "Webhook error: " + e.toString();
+        return "✗ Could not reach proposal service. Please contact support. Error: " + e.toString();
+    }
+}
+
+
+/*
+ * ALTERNATIVE — Workflow Rule version (push model)
+ * =================================================
+ * If you want to auto-generate proposals when a Deal hits "Proposal" stage,
+ * create a Workflow Rule:
+ *   Setup → Automation → Workflow Rules → New Rule
+ *   Module: Deals
+ *   Rule trigger: When a record is edited
+ *   Condition: Stage = "Proposal Stage"
+ *   Action: Custom Function → call generate_proposal_pdf with ${Deals.id}
+ *
+ * Note: Workflow functions have shorter timeout limits (30s),
+ * so for large multi-discipline proposals, prefer button-triggered.
+ */
+
+
+/*
+ * BONUS — Email proposal to patient automatically
+ * ================================================
+ * Extend the function to send the generated PDF to the patient via email:
+ */
+
+void send_proposal_email(String dealId)
+{
+    dealRecord = zoho.crm.getRecordById("Deals", dealId);
+    contact = dealRecord.get("Contact_Name");
+    patientEmail = "";
+
+    if (contact != null)
+    {
+        contactRecord = zoho.crm.getRecordById("Contacts", contact.get("id"));
+        patientEmail = contactRecord.get("Email");
+    }
+
+    if (patientEmail == null || patientEmail == "")
+    {
+        return "No email address on file for this contact";
+    }
+
+    // Find the latest proposal attachment
+    attachments = zoho.crm.getRelatedRecords("Attachments", "Deals", dealId);
+
+    if (attachments.size() == 0)
+    {
+        return "No proposal attached yet — generate one first";
+    }
+
+    // Pick the most recent one
+    latestAttachment = attachments.get(0);
+    attachmentId = latestAttachment.get("id");
+
+    // Send via Zoho's send mail action
+    sendmail
+    [
+        from : zoho.adminuserid
+        to : patientEmail
+        subject : "Your Treatment Proposal — natural.clinic"
+        message : "<p>Dear " + dealRecord.get("Contact_Name").get("name") + ",</p>" +
+                  "<p>Please find attached your personalized treatment proposal.</p>" +
+                  "<p>Your patient coordinator will be in touch shortly to discuss next steps.</p>" +
+                  "<p>Warm regards,<br>natural.clinic team</p>"
+    ];
+
+    // Update status
+    zoho.crm.updateRecord("Deals", dealId, {
+        "Proposal_Status" : "Sent",
+        "Proposal_Sent_At" : zoho.currenttime.toString()
+    });
+
+    return "Proposal sent to " + patientEmail;
+}
